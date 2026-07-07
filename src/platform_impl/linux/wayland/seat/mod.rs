@@ -12,6 +12,7 @@ use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 use sctk::reexports::protocols::wp::relative_pointer::zv1::client::zwp_relative_pointer_v1::ZwpRelativePointerV1;
 use sctk::reexports::protocols::wp::text_input::zv3::client::zwp_text_input_v3::ZwpTextInputV3;
 
+use sctk::data_device_manager::data_device::DataDevice;
 use sctk::seat::pointer::{ThemeSpec, ThemedPointer};
 use sctk::seat::{Capability as SeatCapability, SeatHandler, SeatState};
 
@@ -19,6 +20,7 @@ use crate::event::WindowEvent;
 use crate::keyboard::ModifiersState;
 use crate::platform_impl::wayland::state::WinitState;
 
+mod data_device;
 mod keyboard;
 mod pointer;
 mod text_input;
@@ -51,6 +53,9 @@ pub struct WinitSeatState {
 
     /// The keyboard bound on the seat.
     keyboard_state: Option<KeyboardState>,
+
+    /// The data device bound on the seat, used for drag-and-drop.
+    data_device: Option<DataDevice>,
 
     /// The current modifiers state on the seat.
     modifiers: ModifiersState,
@@ -140,6 +145,13 @@ impl SeatHandler for WinitState {
                 queue_handle,
                 TextInputData::default(),
             )));
+        }
+
+        // Bind a data device for this seat so we receive drag-and-drop offers.
+        if seat_state.data_device.is_none() {
+            if let Some(manager) = self.data_device_manager.as_ref() {
+                seat_state.data_device = Some(manager.get_data_device(queue_handle, &seat));
+            }
         }
     }
 

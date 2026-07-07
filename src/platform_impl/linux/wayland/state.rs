@@ -12,6 +12,7 @@ use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle};
 
 use sctk::compositor::{CompositorHandler, CompositorState};
+use sctk::data_device_manager::DataDeviceManagerState;
 use sctk::output::{OutputHandler, OutputState};
 use sctk::registry::{ProvidesRegistryState, RegistryState};
 use sctk::seat::pointer::ThemedPointer;
@@ -83,6 +84,16 @@ pub struct WinitState {
 
     /// The state of the text input on the client.
     pub text_input_state: Option<TextInputState>,
+
+    /// The data device manager used for drag-and-drop (file drops). `None` when the
+    /// compositor doesn't advertise `wl_data_device_manager`.
+    pub data_device_manager: Option<DataDeviceManagerState>,
+
+    /// The window currently under an active drag-and-drop hover, if any.
+    pub dnd_window: Option<WindowId>,
+
+    /// Paths captured from the current drag offer, used as a fallback on drop.
+    pub dnd_paths: Vec<std::path::PathBuf>,
 
     /// Observed monitors.
     pub monitors: Arc<Mutex<Vec<MonitorHandle>>>,
@@ -180,6 +191,10 @@ impl WinitState {
 
             seats,
             text_input_state: TextInputState::new(globals, queue_handle).ok(),
+
+            data_device_manager: DataDeviceManagerState::bind(globals, queue_handle).ok(),
+            dnd_window: None,
+            dnd_paths: Vec::new(),
 
             relative_pointer: RelativePointerState::new(globals, queue_handle).ok(),
             pointer_constraints: PointerConstraintsState::new(globals, queue_handle)
@@ -433,3 +448,4 @@ sctk::delegate_registry!(WinitState);
 sctk::delegate_shm!(WinitState);
 sctk::delegate_xdg_shell!(WinitState);
 sctk::delegate_xdg_window!(WinitState);
+sctk::delegate_data_device!(WinitState);

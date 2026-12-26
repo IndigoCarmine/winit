@@ -7,7 +7,7 @@ use std::time::Duration;
 use tracing::warn;
 
 use sctk::reexports::client::delegate_dispatch;
-use sctk::reexports::client::protocol::wl_pointer::WlPointer;
+use sctk::reexports::client::protocol::wl_pointer::{AxisSource, WlPointer};
 use sctk::reexports::client::protocol::wl_seat::WlSeat;
 use sctk::reexports::client::protocol::wl_surface::WlSurface;
 use sctk::reexports::client::{Connection, Proxy, QueueHandle, Dispatch};
@@ -23,7 +23,7 @@ use sctk::reexports::protocols::wp::viewporter::client::wp_viewport::WpViewport;
 use sctk::compositor::SurfaceData;
 use sctk::globals::GlobalData;
 use sctk::seat::pointer::{
-    PointerData, PointerDataExt, PointerEvent, PointerEventKind, PointerHandler,
+    AxisScroll, PointerData, PointerDataExt, PointerEvent, PointerEventKind, PointerHandler,
 };
 use sctk::seat::SeatState;
 
@@ -169,7 +169,7 @@ impl PointerHandler for WinitState {
                         window_id,
                     );
                 },
-                PointerEventKind::Axis { horizontal, vertical, .. } => {
+                PointerEventKind::Axis { horizontal, vertical, source, .. } => {
                     // Get the current phase.
                     let mut pointer_data = pointer.winit_data().inner.lock().unwrap();
 
@@ -193,21 +193,7 @@ impl PointerHandler for WinitState {
                     // Update the phase.
                     pointer_data.phase = phase;
 
-                    // Mice events have both pixel and discrete delta's at the same time. So prefer
-                    // the discrete values if they are present.
-                    let delta = if has_discrete_scroll {
-                        // NOTE: Wayland sign convention is the inverse of winit.
-                        MouseScrollDelta::LineDelta(
-                            (-horizontal.discrete) as f32,
-                            (-vertical.discrete) as f32,
-                        )
-                    } else {
-                        // NOTE: Wayland sign convention is the inverse of winit.
-                        MouseScrollDelta::PixelDelta(
-                            LogicalPosition::new(-horizontal.absolute, -vertical.absolute)
-                                .to_physical(scale_factor),
-                        )
-                    };
+                    let delta = scroll_delta(horizontal, vertical, source, scale_factor);
 
                     self.events_sink.push_window_event(
                         WindowEvent::MouseWheel { device_id, delta, phase },
@@ -216,6 +202,36 @@ impl PointerHandler for WinitState {
                 },
             }
         }
+    }
+}
+
+/// The delta of an axis event: in lines for a wheel, in pixels for fingers on a touchpad and other
+/// continuous scrolling, so that the two can be told apart by it.
+fn scroll_delta(
+    horizontal: AxisScroll,
+    vertical: AxisScroll,
+    source: Option<AxisSource>,
+    scale_factor: f64,
+) -> MouseScrollDelta {
+    /// The pixels taken for a line, for a wheel that turns by less than its steps (a high
+    /// resolution one) and so has no discrete delta.
+    const PIXELS_PER_LINE: f64 = 40.;
+
+    // NOTE: Wayland sign convention is the inverse of winit.
+    if horizontal.discrete != 0 || vertical.discrete != 0 {
+        // Mice events have both pixel and discrete delta's at the same time. So prefer
+        // the discrete values if they are present.
+        MouseScrollDelta::LineDelta((-horizontal.discrete) as f32, (-vertical.discrete) as f32)
+    } else if matches!(source, Some(AxisSource::Wheel | AxisSource::WheelTilt)) {
+        MouseScrollDelta::LineDelta(
+            (-horizontal.absolute / PIXELS_PER_LINE) as f32,
+            (-vertical.absolute / PIXELS_PER_LINE) as f32,
+        )
+    } else {
+        MouseScrollDelta::PixelDelta(
+            LogicalPosition::new(-horizontal.absolute, -vertical.absolute)
+                .to_physical(scale_factor),
+        )
     }
 }
 
@@ -500,3 +516,33 @@ delegate_dispatch!(WinitState: [ WpCursorShapeDeviceV1: GlobalData] => SeatState
 delegate_dispatch!(WinitState: [ZwpPointerConstraintsV1: GlobalData] => PointerConstraintsState);
 delegate_dispatch!(WinitState: [ZwpLockedPointerV1: GlobalData] => PointerConstraintsState);
 delegate_dispatch!(WinitState: [ZwpConfinedPointerV1: GlobalData] => PointerConstraintsState);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn axis(absolute: f64, discrete: i32) -> AxisScroll {
+        AxisScroll { absolute, discrete, stop: false }
+    }
+
+    #[test]
+    fn wheels_scroll_by_lines_and_fingers_by_pixels() {
+        let none = AxisScroll::default();
+        let delta = |x, y, source| scroll_delta(x, y, source, 2.);
+        let (wheel, finger) = (Some(AxisSource::Wheel), Some(AxisSource::Finger));
+        // A step of a wheel, whatever is said of its source.
+        for source in [wheel, None] {
+            let lines = MouseScrollDelta::LineDelta(0., -1.);
+            assert_eq!(delta(none, axis(15., 1), source), lines);
+        }
+        // Less than a step.
+        assert_eq!(delta(none, axis(5., 0), wheel), MouseScrollDelta::LineDelta(0., -0.125));
+        let tilt = Some(AxisSource::WheelTilt);
+        assert_eq!(delta(axis(-10., 0), none, tilt), MouseScrollDelta::LineDelta(0.25, 0.));
+        // Fingers, and what is not known to be a wheel.
+        for source in [finger, Some(AxisSource::Continuous), None] {
+            let pixels = MouseScrollDelta::PixelDelta(PhysicalPosition::new(6., -10.));
+            assert_eq!(delta(axis(-3., 0), axis(5., 0), source), pixels);
+        }
+    }
+}

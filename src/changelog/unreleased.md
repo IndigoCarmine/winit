@@ -39,3 +39,8 @@ The migration guide could reference other migration examples in the current
 changelog entry.
 
 ## Unreleased
+
+### Changed
+
+- On Wayland, scroll in lines for a wheel turned by less than a step (a high resolution one), not
+  in pixels as for fingers on a touchpad.
